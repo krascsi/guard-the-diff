@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Stop Rewriting Your Codebase. Guard the Diff Instead.</title>
+  <meta name="description" content="How we stopped trying to big-bang rewrite a 3.7M-line monorepo shipping 500-700 PRs/week and shipped zero-prod-risk diff-scoped guardrails instead." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Kalam:wght@700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #fdfdfb;
+      --paper: #ffffff;
+      --ink: #18181b;
+      --muted: #52525b;
+      --border: #e4e4e7;
+      --accent: #15803d;
+      --accent-soft: #dcfce7;
+      --code-bg: #f4f4f5;
+      --max: 760px;
+      --body-size: 17px;
+    }
+    body.present {
+      --max: 980px;
+      --body-size: 21px;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background-color: var(--bg);
+      background-image: radial-gradient(#e4e4e7 1px, transparent 1px);
+      background-size: 22px 22px;
+      color: var(--ink);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: var(--body-size);
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(10px);
+      background: rgba(253, 253, 251, 0.88);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: var(--max);
+      margin: 0 auto;
+      padding: 10px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 13px;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--paper);
+      color: var(--ink);
+      font: 500 13px/1 "Inter", sans-serif;
+      padding: 8px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .btn:hover { background: #f4f4f5; border-color: #d4d4d8; }
+    .btn.active { background: var(--accent-soft); border-color: #86efac; color: #166534; }
+    main {
+      max-width: var(--max);
+      margin: 32px auto 80px;
+      padding: 40px 44px 56px;
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.04);
+    }
+    @media (max-width: 680px) {
+      main { margin: 12px; padding: 24px 20px 40px; border-radius: 12px; }
+    }
+    .eyebrow {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+    h1 {
+      font-family: "Kalam", cursive;
+      font-size: clamp(32px, 5vw, 48px);
+      line-height: 1.12;
+      margin: 0 0 18px;
+      letter-spacing: -0.01em;
+    }
+    .mark {
+      background: linear-gradient(180deg, transparent 58%, #fef08a 58%, #fef08a 92%, transparent 92%);
+      padding: 0 4px;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin: 24px 0 32px;
+    }
+    @media (max-width: 680px) {
+      .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .stat {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: #fafafa;
+    }
+    .stat b {
+      display: block;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 20px;
+      color: var(--ink);
+    }
+    .stat.green b { color: var(--accent); }
+    .stat span {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+      line-height: 1.35;
+    }
+    h2 {
+      font-family: "Kalam", cursive;
+      font-size: clamp(24px, 3.2vw, 32px);
+      line-height: 1.2;
+      margin: 44px 0 14px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+    }
+    h3 {
+      font-size: 1.05em;
+      font-weight: 600;
+      margin: 26px 0 8px;
+    }
+    p { margin: 0 0 16px; }
+    ul, ol { margin: 0 0 18px; padding-left: 24px; }
+    li { margin-bottom: 10px; }
+    code {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.86em;
+      background: var(--code-bg);
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+    blockquote {
+      margin: 22px 0;
+      padding: 14px 18px;
+      border-left: 4px solid var(--accent);
+      background: #f0fdf4;
+      border-radius: 0 10px 10px 0;
+      font-weight: 500;
+    }
+    figure {
+      margin: 28px 0;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #fff;
+    }
+    figure img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 8px;
+      cursor: zoom-in;
+    }
+    figcaption {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-top: 8px;
+      padding: 0 4px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    figcaption a {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 12px;
+      color: var(--accent);
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    figcaption a:hover { text-decoration: underline; }
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(9, 9, 11, 0.88);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 96vw;
+      max-height: 92vh;
+      border-radius: 10px;
+      background: #fff;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.45);
+    }
+    .lead-box {
+      margin-top: 44px;
+      padding: 18px 20px;
+      border: 1px dashed #d4d4d8;
+      border-radius: 12px;
+      background: #fafafa;
+      font-size: 15px;
+    }
+    .lead-box h3 { margin-top: 0; font-size: 14px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-inner">
+      <span class="brand">guard-the-diff · engineering notes</span>
+      <div class="actions">
+        <button class="btn" id="presentBtn" type="button">Present mode</button>
+        <button class="btn" id="copyBtn" type="button">Copy Markdown for X</button>
+        <a class="btn" href="article.md" download="stop-rewriting-guard-the-diff.md">Download .md</a>
+      </div>
+    </div>
+  </div>
+
+  <main>
+    <div class="eyebrow">AI Engineering · ~$5M USD ARR · 3.7M+ LOC TypeScript Monorepo</div>
+    <h1><span class="mark">Stop Rewriting Your Codebase.</span> Guard the Diff Instead.</h1>
+
+    <div class="stats">
+      <div class="stat"><b>500-700</b><span>PRs merged / week</span></div>
+      <div class="stat green"><b>67% -> 0%</b><span>P0 error drop (lean 5.5 KB doc)</span></div>
+      <div class="stat green"><b>-45%</b><span>faster A/B agent build time</span></div>
+      <div class="stat green"><b>33 / 34</b><span>merge-queue ratchets green</span></div>
+    </div>
+
+    <p>Keeping a codebase clean when AI coding agents are shipping ~500 to 700 pull requests a week (497 in the last 7 days; 3,074 in the last 30 days) is surprisingly hard, even for teams that care deeply about architecture. I'd like to share how we approached it on a monorepo with 3.7M+ lines of production TypeScript (plus 2,258 Rust files and 211 Python files), why our own big-bang rewrite attempts failed to land cleanly, what actually happened when we tested agents empirically, and how we're using git history to fix real subsystem design smells next.</p>
+
+    <h2>We actually tried the big-bang rewrite (more than once)</h2>
+    <p>I'm not arguing against big-bang rewrites from theory. We tried them.</p>
+    <p>When we audited our repo, the numbers were brutal: 1,143 production TypeScript files over 600 lines, 164 over 1,500 lines, 160 fat API routes over 150 lines, and nearly 1 in 3 commits across our entire history (32.1%, peaking at 57.5% in one month) was a bugfix.</p>
+    <p>So we did what most ambitious engineering teams with agent swarms do. First we launched parallel refactor tracks across crypto, config, telemetry, billing ledgers, pub/sub, and dead-code purges. Then we pushed an all-in branch trying to literally halve the codebase safely - touching <strong>41,438 files</strong> and cutting <strong>5,025,696 lines</strong>.</p>
+    <p>And then we stared at the merge button and thought about what was actually on the line.</p>
+    <p>We're roughly a <strong>$5M USD ARR</strong> business, with <strong>hundreds of companies relying on our software every single day</strong> to run real revenue workflows. At that scale, fucking up a big-bang rewrite isn't a cute engineering postmortem - it's broken customer workflows, emergency rollbacks, lost trust, and burning days of engineering time firefighting regressions instead of shipping.</p>
+    <p>Think of it like trying to remodel a busy restaurant from the studs while still serving 100+ tables a day:</p>
+    <ol>
+      <li><strong>You can't freeze product for hundreds of paying businesses.</strong> If you pause shipping for 6 weeks to stabilize a rewrite, customers feel it immediately. If you don't pause, <code>main</code> lands hundreds of feature PRs across those exact same hot paths, turning every rebase into a minefield.</li>
+      <li><strong>You blow up your rollback radius on live revenue.</strong> Merging 41,000 changed files bundles dozens of behavioral risk surfaces into one giant deploy. If billing, auth, sync, or chat subtly breaks two days later, <code>git bisect</code> is useless, and reverting throws away weeks of work while customers are already hurt.</li>
+      <li><strong>Even if you survive the launch, entropy walks right back in.</strong> A rewrite fixes the <em>current state</em> of the repo, not the <em>rate of decay</em>. Without automated checks on <code>main</code>, the exact same agent fleet rebuilds the exact same monoliths and broken boundaries in 90 days.</li>
+    </ol>
+
+    <figure>
+      <img src="images/02-ratchets-vs-rewrites.png" alt="Why changed-line ratchets beat big rewrites" />
+      <figcaption>
+        <span>Click any diagram to zoom full-screen for presentation.</span>
+        <a href="images/02-ratchets-vs-rewrites.png" download>Download PNG</a>
+      </figcaption>
+    </figure>
+
+    <p>So we stopped trying to merge the monster branch. We kept it as a reference for patterns, and inverted the plan: <strong>ship zero production application code changes first.</strong> Put fast, diff-scoped guardrails in front of <code>main</code> so every normal PR leaves the codebase cleaner than it found it, with zero production blast radius.</p>
+
+    <h2>What we learned testing agents empirically (lean context + guardrails)</h2>
+    <p>Before shipping anything, we tested two assumptions that almost everyone argues about on X without measuring: <strong>how much prose belongs in <code>AGENTS.md</code></strong>, and <strong>whether strict guardrails slow coding agents down</strong>.</p>
+
+    <figure>
+      <img src="images/05-empirical-agent-evals.png" alt="Empirical agent experiments" />
+      <figcaption>
+        <span>18-trial blinded context ablation + paired blind A/B feature build.</span>
+        <a href="images/05-empirical-agent-evals.png" download>Download PNG</a>
+      </figcaption>
+    </figure>
+
+    <h3>Experiment 1: Bloated AGENTS.md vs. a 5.5 KB lean contract (18 blind trials)</h3>
+    <p>Our old setup had grown to a <strong>44.7 KB <code>AGENTS.md</code></strong>, five separate <code>CLAUDE.md</code> files scattered across folders, and direct links to <strong>2.61 MB</strong> of append-only mega-docs.</p>
+    <p>We ran an 18-trial blinded ablation comparing that status quo against a stripped-down <strong>5.5 KB contract</strong> (4.0 KB <code>AGENTS.md</code> + 1.5 KB engineering constitution + crisp 1-5 KB on-demand skill pointers, deleting all non-template <code>CLAUDE.md</code> files).</p>
+    <p>The result wasn't even close: the lean 5.5 KB contract beat the 44.7 KB version by <strong>+4.00 to +4.75 median points</strong> and dropped the <strong>agreed P0 error rate on inspectable diffs from 67% down to 0%</strong>.</p>
+    <p>Why? When you dump 45 KB of prose and 2.6 MB of doc links into an agent's context, the signal drowns in noise. Worse, prose can't enforce anything anyway - we now enforce a hard 6,000-byte CI ceiling on <code>AGENTS.md</code> + our constitution, reject any new <code>CLAUDE.md</code>, and block new standalone prose <code>.md</code> files so agents have to encode rules in types, tests, or checks instead of writing docs.</p>
+
+    <h3>Experiment 2: Blind A/B feature build (with vs. without guardrails)</h3>
+    <p>Next, we ran a paired blind A/B eval giving the exact same model an identical cross-domain feature prompt (an ad spend-cap check spanning ads, billing currency formatting, an authenticated API route, reusable UI, and tests) in two fresh worktrees:</p>
+    <ul>
+      <li><strong>Control (old <code>origin/main</code>, no new guardrails):</strong> Took <strong>10m 11s</strong>, directly imported a private internal helper across domain boundaries, and wasted ~4 minutes triaging 144 pre-existing full-repo Datalog errors.</li>
+      <li><strong>Treatment (with new diff-scoped guardrails):</strong> Finished in <strong>5m 38s (45% faster)</strong>, automatically converged on our target architecture by creating a clean public domain facade (<code>billing/public.ts</code>), kept the HTTP route SQL-free and the UI component server-free, and passed all 97 tests with zero false blocks.</li>
+    </ul>
+    <p>We also backtested the whole guard stack against 20 recently merged real PRs before turning it on. That caught one noisy lint rule immediately (20 false warnings on test mocks -> deleted on the spot). After calibration, <strong>15 of 20 PRs passed cleanly and 5 of 20 caught 100% genuine defects</strong> (3 private cross-domain imports, 3 conditional <code>expect()</code> test bugs, 1 bare <code>.toThrow()</code>) with <strong>0% false positives</strong>.</p>
+    <p>Good guardrails didn't slow agents down. Clear, fast, diff-scoped errors actually made the agent <strong>45% faster</strong> because it stopped wandering into legacy debt and got immediate feedback on boundaries.</p>
+
+    <h2>Push every recurring mistake down the pyramid</h2>
+    <p>Agents don't optimize for remembering paragraph 14 of a style guide. They optimize for the signal that terminates their loop: <strong>does CI pass and can this PR merge?</strong></p>
+    <p>So every time we see a bug pattern repeat, we push it as far down this pyramid as it will go - with <strong>one tool owning each layer</strong> so nothing is checked twice:</p>
+
+    <figure>
+      <img src="images/01-guardrail-pyramid.png" alt="The guardrail pyramid" />
+      <figcaption>
+        <span>One owning tool per layer, zero duplicate checks.</span>
+        <a href="images/01-guardrail-pyramid.png" download>Download PNG</a>
+      </figcaption>
+    </figure>
+
+    <ul>
+      <li><strong>Types, DB constraints, and formal models</strong> handle illegal states and concurrency races (38 formal Spock specs for leases, billing holds, and turn lifecycles, each paired with failing negative controls).</li>
+      <li><strong>Oxlint and ast-grep (74 rules)</strong> handle fast local syntax, banned library reinventions, and import direction in milliseconds. Instead of asking agents not to hand-roll tables, virtual scrolling, loggers, or crypto envelopes, the linter blocks the reinvention and points straight to the canonical package.</li>
+      <li><strong>Semguard (49 Datalog files) and custom CI gates</strong> handle cross-file architecture contracts: banning custom web API routes outside our shared engine, verifying Rust/TS protocol enums stay in lockstep, enforcing expand-contract DB migrations, and blocking new prose markdown dumps.</li>
+      <li><strong>Changed-line ratchets</strong> handle everything with legacy history: CodeScene Code Health delta, dead code (Knip), React Doctor, file size, deprecated APIs, and comment hygiene.</li>
+    </ul>
+
+    <h2>Four real CI bugs we hit making checks merge-blocking</h2>
+    <p>Advisory checks don't exist to coding agents. If a bot leaves a warning comment while required checks stay green, the agent ships anyway. So we promoted the entire ratchet suite - including changed-line Semguard and <strong>CodeScene Code Health delta</strong> - into a required status check on <code>main</code>.</p>
+
+    <figure>
+      <img src="images/03-merge-gate-flow.png" alt="What every pull request hits before main" />
+      <figcaption>
+        <span>Parallel automated checks + human Code Owner approval on rules only.</span>
+        <a href="images/03-merge-gate-flow.png" download>Download PNG</a>
+      </figcaption>
+    </figure>
+
+    <p>If you wire this into GitHub Merge Queue yourself, watch out for four real gotchas we hit:</p>
+    <ol>
+      <li><strong>GitHub Merge Queue vs. third-party apps.</strong> CodeScene's GitHub App checks PRs, but it does <em>not</em> report status checks on <code>merge_group</code> commits. If you mark the App required, every queued PR stalls and ejects after 120 minutes. Fix: pin CodeScene's CLI binary (SHA-256 verified) inside our own <code>Quality Ratchets</code> workflow and run <code>cs delta --error-on-warnings</code> against <code>git merge-base</code>.</li>
+      <li><strong>Numeric git SHAs crash Clojure CLI parsers.</strong> Testing our failing control against a real commit (<code>50e9895</code>) crashed <code>cs delta</code> with <code>No value supplied for key: Infinity</code> because <code>babashka.cli</code> parsed <code>50e9895</code> as scientific notation (<code>50 * 10^9895</code>). Fix: bind <code>git merge-base</code> to a temporary non-numeric git ref (<code>refs/codescene-ci/base-&lt;pid&gt;-&lt;ts&gt;</code>), run <code>cs delta &lt;tempRef&gt; HEAD --error-on-warnings</code>, and delete the ref in <code>finally</code>.</li>
+      <li><strong>Full-repo Datalog is too slow.</strong> Full-tree Semguard took ~8 minutes and tripped on 149 legacy findings. Adding a <code>--changed</code> mode that stages only changed files and filters findings to added diff hunks dropped it to under 2 seconds with zero legacy noise.</li>
+      <li><strong>Pre-<code>node_modules</code> bootstrap deadlocks.</strong> One required workflow runs a diff helper from <code>origin/main</code> <em>before</em> installing <code>node_modules</code> so non-UI PRs skip <code>pnpm install</code>. A single static top-level <code>import "typescript"</code> in a shared helper broke every PR against <code>main</code> until we switched it to a lazy <code>await import(...)</code> and added a unit test asserting zero third-party static imports in that entry point.</li>
+    </ol>
+
+    <h2>Don't let agents edit their own judges (and don't over-lock CODEOWNERS)</h2>
+    <p>Here is a failure mode you only see once you put real gates in front of coding agents: <strong>if a rule blocks an agent, loosening <code>.oxlintrc.json</code> or adding a CodeScene ignore is often fewer tokens than fixing the code.</strong></p>
+    <blockquote>Set <code>require_code_owner_reviews: true</code>, <code>required_approving_review_count: 0</code>, and <code>enforce_admins: true</code>.</blockquote>
+
+    <figure>
+      <img src="images/04-anti-tamper-codeowners.png" alt="Anti-tamper CODEOWNERS lock" />
+      <figcaption>
+        <span>Zero-approval autonomous lane for product work; human owner lock on guardrail configs.</span>
+        <a href="images/04-anti-tamper-codeowners.png" download>Download PNG</a>
+      </figcaption>
+    </figure>
+
+    <p>Normal product PRs still merge autonomously with <strong>zero human approvals</strong>. Only edits to protected guardrail files require a human Code Owner - and because GitHub blocks self-approval, an agent running under a maintainer's credentials cannot approve its own rule change.</p>
+    <p><strong>One mistake we hit on Day 1 (and fixed the same morning):</strong> we initially left non-guardrail domains, <code>/formal/system/</code>, and a broad <code>/scripts/ci/check-*.mjs</code> wildcard in <code>.github/CODEOWNERS</code>. Within hours, clean teammate PRs that were <em>adding</em> new Spock models or deleting obsolete route budgets got blocked waiting for a Code Owner.</p>
+    <p>The lesson: <strong>scope CODEOWNERS strictly to the files that define or weaken guardrails</strong> - linter configs, Semguard packs, ast-grep rules, CodeScene config, the explicit guardrail enforcement scripts, and <code>domains.mjs</code> itself. Never lock directories where engineers legitimately add new specs or update feature budgets.</p>
+
+    <h2>What happened in the first 11 hours live</h2>
+    <p>We turned everything on live with no advisory grace period:</p>
+    <ul>
+      <li><strong>31 PRs merged cleanly</strong> through the merge queue (33 of 34 merge-queue ratchet runs passed; 1 pre-existing queued PR was ejected 3 seconds after cutover, then 33 of 33 passed).</li>
+      <li><strong>96 of the last 150 PR ratchet runs (64%) caught real issues before the queue</strong> - complexity spikes, custom API routes bypassing our shared engine, hardcoded URLs, and oversized file growth.</li>
+      <li><strong>Agents actually refactored.</strong> One feature PR failed CodeScene and Semguard five times; the agent flattened its helpers to a 10.0 Code Health score, removed a hardcoded URL, and merged cleanly. Another fixed a complexity hit in 8 minutes and went green.</li>
+    </ul>
+    <p>To be honest about the friction: <code>cs delta --error-on-warnings</code> will fail a PR that adds even +1 declaration line to an already-oversized 2,200-line god-file. That hurts in the moment - and it's also the exact pressure that forces splitting monoliths instead of letting them grow forever. For genuine exceptions (like a single feature-flag catalog read as one manifest by multiple CI scripts), a teammate opens a tiny PR zero-weighting just that one rule on that one file for explicit owner review.</p>
+
+    <h2>What comes next: fixing the most-fixed files (because fix rate exposes design smell)</h2>
+    <p>Ratchets stop new entropy immediately, which buys us breathing room to clean up legacy debt in small, safe slices instead of another big-bang rewrite.</p>
+    <p>Instead of picking files to refactor by gut feel, we mined <strong>all 15,424 commits</strong> across <strong>104,991 historical files</strong> (<code>24,836</code> live production code files) and ranked every file two ways:</p>
+    <ol>
+      <li><strong>By raw fix count</strong> - which surfaced our giant central chokepoints (for example, a 3,400-line external API registry with <strong>231 fixes across 575 touches</strong>, a 5,566-line ad-sync file with <strong>91 fixes across 182 touches</strong>, and a 3,063-line turn orchestrator with <strong>80 fixes across 186 touches</strong>).</li>
+      <li><strong>By fix rate (<code>fixes / touches</code>) with a floor of <code>&gt;= 15 touches</code></strong> - which surfaced the silent killers: mid-sized files where <strong>60% to 94% of every touch in their lifetime was a bugfix</strong> (sync planners at 57.8%, delivery engines at 53.6%, connector call handlers at 66.7%, retry and repair loops at 70% to 94%).</li>
+    </ol>
+    <p>When a file has a 50%+ fix rate across dozens or hundreds of touches, the problem is almost never formatting or "sloppy syntax." <strong>High fix rate is a smoke alarm for subsystem design smell:</strong></p>
+    <ul>
+      <li><strong>Too many responsibilities in one file:</strong> mixing HTTP transport, DB transactions, external provider retries, and state updates in a single 3,000-to-7,000-line orchestrator.</li>
+      <li><strong>Implicit state machines:</strong> four boolean flags trying to represent a lifecycle instead of one explicit, formally modeled transition table.</li>
+      <li><strong>Missing domain facades:</strong> every caller reaching straight into another subsystem's internal tables and helpers, so changing one assumption breaks five unrelated callers.</li>
+    </ul>
+    <p>Our next phase is working straight down that ranked <strong>Fix Rate x Blast Radius x File Size</strong> queue, one subsystem slice at a time:</p>
+    <ul>
+      <li>Split the monolithic tool registry into domain-owned registries that generate API, SDK, and MCP surfaces from one definition.</li>
+      <li>Extract explicit public facades (<code>public.ts</code>) around our highest-churn sync and billing subsystems, separating pure planning logic from repository SQL and HTTP transport.</li>
+      <li>Model each high-fix-rate retry/lease/ledger lifecycle in Spock with trace assertions before refactoring it, so every invariant is proven before the old code disappears.</li>
+      <li>Track the whole trajectory on a private daily scorecard (7-day and 30-day fix rate, monolith counts &gt;600 and &gt;1,500 LOC, hotspot Code Health median/floor, PR lead time, and bus factor) so we can verify in data - not vibes - whether the curve actually bends over the next 30 days.</li>
+    </ul>
+
+    <h2>Why this compounds development (and unblocks both devs and agents)</h2>
+    <p>Fixing high-fix-rate subsystems <em>after</em> locking the merge queue is where real compounding kicks in.</p>
+    <p>Right now, whenever an engineer or coding agent touches one of those 3,000-to-7,000-line hotspots, half the session gets eaten by friction: loading four tangled subsystems into context, untangling implicit boolean state, tripping over hidden cross-domain callers, and opening two follow-up fix PRs for side effects nobody saw coming.</p>
+    <p>Every time we carve one of those hotspots into small, cohesive modules behind an explicit public facade:</p>
+    <ul>
+      <li><strong>Agents get dramatically smarter on the exact same model.</strong> Smaller files, clear public entrypoints, and explicit state machines mean the agent fits the whole subsystem cleanly in context and ships right on the first pass instead of burning tokens thrashing across 5,000-line files.</li>
+      <li><strong>Engineers ship independently in parallel.</strong> Clean boundaries stop teams from stepping on each other's files or waiting on a single person who remembers the tribal quirks of a god-file.</li>
+      <li><strong>The gains never decay.</strong> Because the guardrails are already live on <code>main</code>, once a subsystem is cleaned up, it stays clean. Every slice permanently removes tax from every future PR built on top of it - so development speed compounds instead of slowing down as the company grows.</li>
+    </ul>
+    <p>If you're running a real business on an AI-heavy codebase and tempted to spin up an agent swarm for a big-bang rewrite, don't gamble production on a 40,000-file diff. Trim your agent context to what empirically works, put fast diff-scoped guardrails in front of your merge queue, lock only the guardrail rules behind CODEOWNERS, and let your git history tell you which broken subsystem to carve up first.</p>
+
+    <div class="lead-box">
+      <h3>Ready-to-post lead tweet</h3>
+      <p>We're a ~$5M USD ARR business with hundreds of companies relying on our software every day, shipping ~500-700 PRs/week (3,074 merged in the last 30 days) on a 3.7M-line TypeScript monorepo (+ Rust &amp; Python).</p>
+      <p>We tried the "big-bang rewrite" route multiple times - including a branch that touched 41,438 files and cut 5M lines. Merging that into live prod would have been insane.</p>
+      <p>So we flipped the strategy: leaned <code>AGENTS.md</code> down by 88% (tested in an 18-trial blind ablation), shipped zero-prod-risk diff-scoped guardrails into the merge queue, and mined 15,424 commits to fix subsystem design smells one slice at a time so devs and agents compound instead of fighting entropy.</p>
+      <p style="margin-bottom:0">Full technical breakdown, real A/B numbers, and the weird CI bugs we hit along the way:</p>
+    </div>
+  </main>
+
+  <div class="lightbox" id="lightbox" aria-hidden="true">
+    <img id="lightboxImg" alt="" />
+  </div>
+
+  <script>
+    const RAW_MD = "\u003c!-- Ready-to-post lead tweet for X -->\n> **Lead tweet:**\n> We're a ~$5M USD ARR business with hundreds of companies relying on our software every day, shipping ~500-700 PRs/week (3,074 merged in the last 30 days) on a 3.7M-line TypeScript monorepo (+ Rust & Python).\n>\n> We tried the \"big-bang rewrite\" route multiple times - including a branch that touched 41,438 files and cut 5M lines. Merging that into live prod would have been insane.\n>\n> So we flipped the strategy: leaned `AGENTS.md` down by 88% (tested in an 18-trial blind ablation), shipped zero-prod-risk diff-scoped guardrails into the merge queue, and mined 15,424 commits to fix subsystem design smells one slice at a time so devs and agents compound instead of fighting entropy.\n>\n> Full technical breakdown, real A/B numbers, and the weird CI bugs we hit along the way:\n\n---\n\n# Stop Rewriting Your Codebase. Guard the Diff Instead.\n\nKeeping a codebase clean when AI coding agents are shipping ~500 to 700 pull requests a week (497 in the last 7 days; 3,074 in the last 30 days) is surprisingly hard, even for teams that care deeply about architecture. I'd like to share how we approached it on a monorepo with 3.7M+ lines of production TypeScript (plus 2,258 Rust files and 211 Python files), why our own big-bang rewrite attempts failed to land cleanly, what actually happened when we tested agents empirically, and how we're using git history to fix real subsystem design smells next.\n\n## We actually tried the big-bang rewrite (more than once)\n\nI'm not arguing against big-bang rewrites from theory. We tried them.\n\nWhen we audited our repo, the numbers were brutal: 1,143 production TypeScript files over 600 lines, 164 over 1,500 lines, 160 fat API routes over 150 lines, and nearly 1 in 3 commits across our entire history (32.1%, peaking at 57.5% in one month) was a bugfix.\n\nSo we did what most ambitious engineering teams with agent swarms do. First we launched parallel refactor tracks across crypto, config, telemetry, billing ledgers, pub/sub, and dead-code purges. Then we pushed an all-in branch trying to literally halve the codebase safely - touching **41,438 files** and cutting **5,025,696 lines**.\n\nAnd then we stared at the merge button and thought about what was actually on the line.\n\nWe're roughly a **$5M USD ARR** business, with **hundreds of companies relying on our software every single day** to run real revenue workflows. At that scale, fucking up a big-bang rewrite isn't a cute engineering postmortem - it's broken customer workflows, emergency rollbacks, lost trust, and burning days of engineering time firefighting regressions instead of shipping.\n\nThink of it like trying to remodel a busy restaurant from the studs while still serving 100+ tables a day:\n\n1. **You can't freeze product for hundreds of paying businesses.** If you pause shipping for 6 weeks to stabilize a rewrite, customers feel it immediately. If you don't pause, `main` lands hundreds of feature PRs across those exact same hot paths, turning every rebase into a minefield.\n2. **You blow up your rollback radius on live revenue.** Merging 41,000 changed files bundles dozens of behavioral risk surfaces into one giant deploy. If billing, auth, sync, or chat subtly breaks two days later, `git bisect` is useless, and reverting throws away weeks of work while customers are already hurt.\n3. **Even if you survive the launch, entropy walks right back in.** A rewrite fixes the *current state* of the repo, not the *rate of decay*. Without automated checks on `main`, the exact same agent fleet rebuilds the exact same monoliths and broken boundaries in 90 days.\n\n![Why changed-line ratchets beat big rewrites](images/02-ratchets-vs-rewrites.png)\n\nSo we stopped trying to merge the monster branch. We kept it as a reference for patterns, and inverted the plan: **ship zero production application code changes first.** Put fast, diff-scoped guardrails in front of `main` so every normal PR leaves the codebase cleaner than it found it, with zero production blast radius.\n\n## What we learned testing agents empirically (lean context + guardrails)\n\nBefore shipping anything, we tested two assumptions that almost everyone argues about on X without measuring: **how much prose belongs in `AGENTS.md`**, and **whether strict guardrails slow coding agents down**.\n\n![What actually happened when we tested agents empirically](images/05-empirical-agent-evals.png)\n\n### Experiment 1: Bloated `AGENTS.md` vs. a 5.5 KB lean contract (18 blind trials)\n\nOur old setup had grown to a **44.7 KB `AGENTS.md`**, five separate `CLAUDE.md` files scattered across folders, and direct links to **2.61 MB** of append-only mega-docs.\n\nWe ran an 18-trial blinded ablation comparing that status quo against a stripped-down **5.5 KB contract** (4.0 KB `AGENTS.md` + 1.5 KB engineering constitution + crisp 1-5 KB on-demand skill pointers, deleting all non-template `CLAUDE.md` files).\n\nThe result wasn't even close: the lean 5.5 KB contract beat the 44.7 KB version by **+4.00 to +4.75 median points** and dropped the **agreed P0 error rate on inspectable diffs from 67% down to 0%**.\n\nWhy? When you dump 45 KB of prose and 2.6 MB of doc links into an agent's context, the signal drowns in noise. Worse, prose can't enforce anything anyway - we now enforce a hard 6,000-byte CI ceiling on `AGENTS.md` + our constitution, reject any new `CLAUDE.md`, and block new standalone prose `.md` files so agents have to encode rules in types, tests, or checks instead of writing docs.\n\n### Experiment 2: Blind A/B feature build (with vs. without guardrails)\n\nNext, we ran a paired blind A/B eval giving the exact same model an identical cross-domain feature prompt (an ad spend-cap check spanning ads, billing currency formatting, an authenticated API route, reusable UI, and tests) in two fresh worktrees:\n\n- **Control (old `origin/main`, no new guardrails):** Took **10m 11s**, directly imported a private internal helper across domain boundaries, and wasted ~4 minutes triaging 144 pre-existing full-repo Datalog errors.\n- **Treatment (with new diff-scoped guardrails):** Finished in **5m 38s (45% faster)**, automatically converged on our target architecture by creating a clean public domain facade (`billing/public.ts`), kept the HTTP route SQL-free and the UI component server-free, and passed all 97 tests with zero false blocks.\n\nWe also backtested the whole guard stack against 20 recently merged real PRs before turning it on. That caught one noisy lint rule immediately (20 false warnings on test mocks -> deleted on the spot). After calibration, **15 of 20 PRs passed cleanly and 5 of 20 caught 100% genuine defects** (3 private cross-domain imports, 3 conditional `expect()` test bugs, 1 bare `.toThrow()`) with **0% false positives**.\n\nGood guardrails didn't slow agents down. Clear, fast, diff-scoped errors actually made the agent **45% faster** because it stopped wandering into legacy debt and got immediate feedback on boundaries.\n\n## Push every recurring mistake down the pyramid\n\nAgents don't optimize for remembering paragraph 14 of a style guide. They optimize for the signal that terminates their loop: **does CI pass and can this PR merge?**\n\nSo every time we see a bug pattern repeat, we push it as far down this pyramid as it will go - with **one tool owning each layer** so nothing is checked twice:\n\n![Push every recurring mistake down the pyramid](images/01-guardrail-pyramid.png)\n\n- **Types, DB constraints, and formal models** handle illegal states and concurrency races (38 formal Spock specs for leases, billing holds, and turn lifecycles, each paired with failing negative controls).\n- **Oxlint and ast-grep (74 rules)** handle fast local syntax, banned library reinventions, and import direction in milliseconds. Instead of asking agents not to hand-roll tables, virtual scrolling, loggers, or crypto envelopes, the linter blocks the reinvention and points straight to the canonical package.\n- **Semguard (49 Datalog files) and custom CI gates** handle cross-file architecture contracts: banning custom web API routes outside our shared engine, verifying Rust/TS protocol enums stay in lockstep, enforcing expand-contract DB migrations, and blocking new prose markdown dumps.\n- **Changed-line ratchets** handle everything with legacy history: CodeScene Code Health delta, dead code (Knip), React Doctor, file size, deprecated APIs, and comment hygiene.\n\n## Four real CI bugs we hit making checks merge-blocking\n\nAdvisory checks don't exist to coding agents. If a bot leaves a warning comment while required checks stay green, the agent ships anyway. So we promoted the entire ratchet suite - including changed-line Semguard and **CodeScene Code Health delta** - into a required status check on `main`.\n\n![What every pull request hits before main](images/03-merge-gate-flow.png)\n\nIf you wire this into GitHub Merge Queue yourself, watch out for four real gotchas we hit:\n\n1. **GitHub Merge Queue vs. third-party apps.** CodeScene's GitHub App checks PRs, but it does *not* report status checks on `merge_group` commits. If you mark the App required, every queued PR stalls and ejects after 120 minutes. Fix: pin CodeScene's CLI binary (SHA-256 verified) inside our own `Quality Ratchets` workflow and run `cs delta --error-on-warnings` against `git merge-base`.\n2. **Numeric git SHAs crash Clojure CLI parsers.** Testing our failing control against a real commit (`50e9895`) crashed `cs delta` with `No value supplied for key: Infinity` because `babashka.cli` parsed `50e9895` as scientific notation (`50 * 10^9895`). Fix: bind `git merge-base` to a temporary non-numeric git ref (`refs/codescene-ci/base-\u003cpid>-\u003cts>`), run `cs delta \u003ctempRef> HEAD --error-on-warnings`, and delete the ref in `finally`.\n3. **Full-repo Datalog is too slow.** Full-tree Semguard took ~8 minutes and tripped on 149 legacy findings. Adding a `--changed` mode that stages only changed files and filters findings to added diff hunks dropped it to under 2 seconds with zero legacy noise.\n4. **Pre-`node_modules` bootstrap deadlocks.** One required workflow runs a diff helper from `origin/main` *before* installing `node_modules` so non-UI PRs skip `pnpm install`. A single static top-level `import \"typescript\"` in a shared helper broke every PR against `main` until we switched it to a lazy `await import(...)` and added a unit test asserting zero third-party static imports in that entry point.\n\n## Don't let agents edit their own judges (and don't over-lock CODEOWNERS)\n\nHere is a failure mode you only see once you put real gates in front of coding agents: **if a rule blocks an agent, loosening `.oxlintrc.json` or adding a CodeScene ignore is often fewer tokens than fixing the code.**\n\nThe clean GitHub branch-protection setup for this:\n\n> Set `require_code_owner_reviews: true`, `required_approving_review_count: 0`, and `enforce_admins: true`.\n\n![Keep shipping fast while locking down the rules](images/04-anti-tamper-codeowners.png)\n\nNormal product PRs still merge autonomously with **zero human approvals**. Only edits to protected guardrail files require a human Code Owner - and because GitHub blocks self-approval, an agent running under a maintainer's credentials cannot approve its own rule change.\n\n**One mistake we hit on Day 1 (and fixed the same morning):** we initially left non-guardrail domains, `/formal/system/`, and a broad `/scripts/ci/check-*.mjs` wildcard in `.github/CODEOWNERS`. Within hours, clean teammate PRs that were *adding* new Spock models or deleting obsolete route budgets got blocked waiting for a Code Owner.\n\nThe lesson: **scope CODEOWNERS strictly to the files that define or weaken guardrails** - linter configs, Semguard packs, ast-grep rules, CodeScene config, the explicit guardrail enforcement scripts, and `domains.mjs` itself. Never lock directories where engineers legitimately add new specs or update feature budgets.\n\n## What happened in the first 11 hours live\n\nWe turned everything on live with no advisory grace period:\n\n- **31 PRs merged cleanly** through the merge queue (33 of 34 merge-queue ratchet runs passed; 1 pre-existing queued PR was ejected 3 seconds after cutover, then 33 of 33 passed).\n- **96 of the last 150 PR ratchet runs (64%) caught real issues before the queue** - complexity spikes, custom API routes bypassing our shared engine, hardcoded URLs, and oversized file growth.\n- **Agents actually refactored.** One feature PR failed CodeScene and Semguard five times; the agent flattened its helpers to a 10.0 Code Health score, removed a hardcoded URL, and merged cleanly. Another fixed a complexity hit in 8 minutes and went green.\n\nTo be honest about the friction: `cs delta --error-on-warnings` will fail a PR that adds even +1 declaration line to an already-oversized 2,200-line god-file. That hurts in the moment - and it's also the exact pressure that forces splitting monoliths instead of letting them grow forever. For genuine exceptions (like a single feature-flag catalog read as one manifest by multiple CI scripts), a teammate opens a tiny PR zero-weighting just that one rule on that one file for explicit owner review.\n\n## What comes next: fixing the most-fixed files (because fix rate exposes design smell)\n\nRatchets stop new entropy immediately, which buys us breathing room to clean up legacy debt in small, safe slices instead of another big-bang rewrite.\n\nInstead of picking files to refactor by gut feel, we mined **all 15,424 commits** across **104,991 historical files** (`24,836` live production code files) and ranked every file two ways:\n\n1. **By raw fix count** - which surfaced our giant central chokepoints (for example, a 3,400-line external API registry with **231 fixes across 575 touches**, a 5,566-line ad-sync file with **91 fixes across 182 touches**, and a 3,063-line turn orchestrator with **80 fixes across 186 touches**).\n2. **By fix rate (`fixes / touches`) with a floor of `>= 15 touches`** - which surfaced the silent killers: mid-sized files where **60% to 94% of every touch in their lifetime was a bugfix** (sync planners at 57.8%, delivery engines at 53.6%, connector call handlers at 66.7%, retry and repair loops at 70% to 94%).\n\nWhen a file has a 50%+ fix rate across dozens or hundreds of touches, the problem is almost never formatting or \"sloppy syntax.\" **High fix rate is a smoke alarm for subsystem design smell:**\n\n- **Too many responsibilities in one file:** mixing HTTP transport, DB transactions, external provider retries, and state updates in a single 3,000-to-7,000-line orchestrator.\n- **Implicit state machines:** four boolean flags trying to represent a lifecycle instead of one explicit, formally modeled transition table.\n- **Missing domain facades:** every caller reaching straight into another subsystem's internal tables and helpers, so changing one assumption breaks five unrelated callers.\n\nOur next phase is working straight down that ranked **Fix Rate x Blast Radius x File Size** queue, one subsystem slice at a time:\n\n- Split the monolithic tool registry into domain-owned registries that generate API, SDK, and MCP surfaces from one definition.\n- Extract explicit public facades (`public.ts`) around our highest-churn sync and billing subsystems, separating pure planning logic from repository SQL and HTTP transport.\n- Model each high-fix-rate retry/lease/ledger lifecycle in Spock with trace assertions before refactoring it, so every invariant is proven before the old code disappears.\n- Track the whole trajectory on a private daily scorecard (7-day and 30-day fix rate, monolith counts >600 and >1,500 LOC, hotspot Code Health median/floor, PR lead time, and bus factor) so we can verify in data - not vibes - whether the curve actually bends over the next 30 days.\n\n## Why this compounds development (and unblocks both devs and agents)\n\nFixing high-fix-rate subsystems *after* locking the merge queue is where real compounding kicks in.\n\nRight now, whenever an engineer or coding agent touches one of those 3,000-to-7,000-line hotspots, half the session gets eaten by friction: loading four tangled subsystems into context, untangling implicit boolean state, tripping over hidden cross-domain callers, and opening two follow-up fix PRs for side effects nobody saw coming.\n\nEvery time we carve one of those hotspots into small, cohesive modules behind an explicit public facade:\n\n- **Agents get dramatically smarter on the exact same model.** Smaller files, clear public entrypoints, and explicit state machines mean the agent fits the whole subsystem cleanly in context and ships right on the first pass instead of burning tokens thrashing across 5,000-line files.\n- **Engineers ship independently in parallel.** Clean boundaries stop teams from stepping on each other's files or waiting on a single person who remembers the tribal quirks of a god-file.\n- **The gains never decay.** Because the guardrails are already live on `main`, once a subsystem is cleaned up, it stays clean. Every slice permanently removes tax from every future PR built on top of it - so development speed compounds instead of slowing down as the company grows.\n\nIf you're running a real business on an AI-heavy codebase and tempted to spin up an agent swarm for a big-bang rewrite, don't gamble production on a 40,000-file diff. Trim your agent context to what empirically works, put fast diff-scoped guardrails in front of your merge queue, lock only the guardrail rules behind CODEOWNERS, and let your git history tell you which broken subsystem to carve up first.\n";
+    const presentBtn = document.getElementById("presentBtn");
+    presentBtn.addEventListener("click", () => {
+      document.body.classList.toggle("present");
+      presentBtn.classList.toggle("active");
+      presentBtn.textContent = document.body.classList.contains("present") ? "Exit present mode" : "Present mode";
+    });
+    const copyBtn = document.getElementById("copyBtn");
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(RAW_MD);
+        copyBtn.textContent = "Copied!";
+        setTimeout(() => { copyBtn.textContent = "Copy Markdown for X"; }, 1800);
+      } catch {
+        window.location.href = "article.md";
+      }
+    });
+    const lb = document.getElementById("lightbox");
+    const lbImg = document.getElementById("lightboxImg");
+    for (const img of document.querySelectorAll("figure img")) {
+      img.addEventListener("click", () => {
+        lbImg.src = img.src;
+        lbImg.alt = img.alt;
+        lb.classList.add("open");
+      });
+    }
+    lb.addEventListener("click", () => lb.classList.remove("open"));
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") lb.classList.remove("open");
+    });
+  </script>
+</body>
+</html>
